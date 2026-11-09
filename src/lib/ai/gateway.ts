@@ -39,6 +39,9 @@ export type AiRequest = {
 export type AiResponse = {
   provider: AiProvider;
   model: string;
+  route?: "direct" | "proxyapi";
+  returnedModel?: string;
+  costStatus?: "estimated" | "unknown";
   content: string;
   usageKnown?: boolean;
   rawUsage?: Record<string, unknown>;
@@ -52,10 +55,46 @@ export type AiResponse = {
 };
 
 export class AiConfigError extends Error {
-  constructor(message: string) {
+  constructor(message: string, public readonly aiFailure?: AiFailureMetadata) {
     super(message);
     this.name = "AiConfigError";
   }
+}
+
+export type AiFailureMetadata = {
+  route?: "direct" | "proxyapi";
+  requestedModel?: string;
+  requestId?: string;
+  httpStatus?: number;
+  errorCode?: string;
+};
+
+class AiHttpError extends Error {
+  constructor(message: string, public readonly aiFailure: AiFailureMetadata) {
+    super(message);
+    this.name = "AiHttpError";
+  }
+}
+
+/** Explicit route; an OpenAI key is never sent to ProxyAPI. */
+export function resolveOpenAiRoute(): "direct" | "proxyapi" {
+  const route = (process.env.OPENAI_ROUTE ?? "direct").trim().toLowerCase();
+  if (route === "direct" || route === "proxyapi") return route;
+  throw new AiConfigError("OPENAI_ROUTE должен быть direct или proxyapi.");
+}
+
+function openAiConnection() {
+  const route = resolveOpenAiRoute();
+  if (route === "proxyapi") return {
+    route,
+    base: "https://api.proxyapi.ru/v1",
+    key: process.env.PROXYAPI_API_KEY?.trim(),
+  };
+  const base = (process.env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1").replace(/\/+$/, "");
+  if (base !== "https://api.openai.com/v1") {
+    throw new AiConfigError("Прямой OPENAI_BASE_URL должен указывать на https://api.openai.com/v1.");
+  }
+  return { route, base, key: process.env.OPENAI_API_KEY?.trim() };
 }
 
 export class AiTimeoutError extends Error {
@@ -75,7 +114,7 @@ export function yandexBaseUrl(): string {
 }
 
 function hasOpenAiKey(): boolean {
-  return Boolean(process.env.OPENAI_API_KEY?.trim());
+  return Boolean(openAiConnection().key);
 }
 
 function hasAnthropicKey(): boolean {
@@ -143,8 +182,11 @@ export function aiMockEnabled(): boolean {
 export function assertAiReady(): void {
   const provider = resolveProvider();
   if (provider === "openai" && !hasOpenAiKey()) {
+    const route = resolveOpenAiRoute();
     throw new AiConfigError(
-      "Нужен ключ OpenAI API: добавь OPENAI_API_KEY в защищённые настройки окружения и перезапусти сервер.",
+      route === "proxyapi"
+        ? "Нужен ключ ProxyAPI: добавь PROXYAPI_API_KEY в защищённые настройки окружения и перезапусти сервер."
+        : "Нужен ключ OpenAI API: добавь OPENAI_API_KEY в защищённые настройки окружения и перезапусти сервер.",
     );
   }
   if (provider === "anthropic" && !hasAnthropicKey()) {
@@ -209,17 +251,21 @@ async function callOpenAi(
   user: string,
   options?: { temperature?: number; maxTokens?: number; model?: string; jsonSchemaName?: string; jsonSchema?: Record<string, unknown>; timeoutMs?: number; reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" },
 ): Promise<AiResponse> {
-  const model = options?.model ?? process.env.OPENAI_MODEL ?? "gpt-4o";
-  const baseRaw = process.env.OPENAI_BASE_URL?.trim();
-  const base = (baseRaw || "https://api.openai.com/v1").replace(/\/$/, "");
+  const configuredModel = options?.model ?? process.env.OPENAI_MODEL ?? "gpt-4o";
+  const model = configuredModel.replace(/^openai\//, "");
+  if (!/^gpt-[a-zA-Z0-9.-]+$/.test(model)) {
+    throw new AiConfigError("Для OpenAI-конвейера нужна модель OpenAI с именем gpt-*.");
+  }
+  const { route, base, key } = openAiConnection();
+  const wireModel = route === "proxyapi" ? `openai/${model}` : model;
   const res = await fetchWithTimeout(`${base}/chat/completions`, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${process.env.OPENAI_API_KEY!.trim()}`,
+      Authorization: `Bearer ${key}`,
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      model,
+      model: wireModel,
       ...(/^(gpt-5|gpt-6)/.test(model)
         ? { max_completion_tokens: options?.maxTokens ?? 4500, reasoning_effort: model.startsWith("gpt-6") && options?.reasoningEffort === "minimal" ? "low" : options?.reasoningEffort ?? "low", ...(model === "gpt-6.1-terra" && options?.reasoningEffort === "none" ? { temperature: options.temperature ?? 0.9 } : {}) }
         : { temperature: options?.temperature ?? 0.9, max_tokens: options?.maxTokens ?? 4500 }),
@@ -241,31 +287,72 @@ async function callOpenAi(
   }, options?.timeoutMs);
 
   if (!res.ok) {
-    const err = await res.text();
+    const requestId = res.headers.get("x-request-id") ?? undefined;
+    const body = await res.text();
+    let detail = "";
+    let code = "";
+    try {
+      const parsed = JSON.parse(body) as { detail?: unknown; error?: { message?: unknown; code?: unknown } };
+      detail = typeof parsed.detail === "string" ? parsed.detail : typeof parsed.error?.message === "string" ? parsed.error.message : "";
+      code = typeof parsed.error?.code === "string" ? parsed.error.code : "";
+    } catch { /* Never persist or expose an unparsed provider body. */ }
+    const failure: AiFailureMetadata = {
+      route, requestedModel: wireModel, requestId, httpStatus: res.status,
+      errorCode: /^[a-zA-Z0-9_-]{1,64}$/.test(code) ? code : `http_${res.status}`,
+    };
+    if (route === "proxyapi") {
+      if (res.status === 401) throw new AiConfigError("ProxyAPI не принял ключ. Проверь PROXYAPI_API_KEY.", failure);
+      if (res.status === 402) throw new AiConfigError("ProxyAPI: недостаточно средств или исчерпан бюджет ключа.", failure);
+      if (res.status === 403) throw new AiConfigError("ProxyAPI запретил доступ: проверь разрешённые модели, IP и эндпоинт ключа.", failure);
+      if (res.status === 404 || /model not supported|model not found/i.test(detail)) {
+        throw new AiConfigError(`ProxyAPI не предоставляет модель ${wireModel}.`, failure);
+      }
+      if (res.status === 400) throw new AiConfigError("ProxyAPI отклонил параметры запроса к модели.", failure);
+      if (res.status === 429) throw new AiHttpError("ProxyAPI временно ограничил запросы. Попробуй позже.", failure);
+      throw new AiHttpError(`ProxyAPI временно недоступен (HTTP ${res.status}).`, failure);
+    }
     if (res.status === 401) {
       throw new AiConfigError(
         "Ключ OpenAI не принят. Проверь OPENAI_API_KEY на platform.openai.com.",
+        failure,
       );
     }
-    if (res.status === 403 && /country|region|territory/i.test(err)) {
-      throw new AiConfigError("OpenAI недоступен с выбранного сервера. Проверь размещение и доступ к OpenAI API.");
+    if (res.status === 403 && /country|region|territory/i.test(detail)) {
+      throw new AiConfigError("OpenAI недоступен с выбранного сервера. Проверь размещение и доступ к OpenAI API.", failure);
     }
     if (res.status === 429) {
-      throw new Error(
+      throw new AiHttpError(
         "OpenAI временно ограничил запросы. Подожди минуту и попробуй снова.",
+        failure,
       );
     }
-    throw new Error(`OpenAI ${res.status}: ${err.slice(0, 240)}`);
+    throw new AiHttpError(`OpenAI отклонил запрос (HTTP ${res.status}).`, failure);
   }
 
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
+  let data: {
+    choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
+    model?: string;
     usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number } };
   };
+  try { data = await res.json(); }
+  catch {
+    throw new AiHttpError("AI вернул повреждённый ответ. Попробуй ещё раз.", {
+      route, requestedModel: wireModel, requestId: res.headers.get("x-request-id") ?? undefined,
+      errorCode: "invalid_response_json",
+    });
+  }
 
-  const content = data.choices?.[0]?.message?.content ?? "{}";
+  const choice = data.choices?.[0];
+  const content = choice?.message?.content?.trim();
+  if (!content || choice?.finish_reason === "length" || choice?.finish_reason === "content_filter") {
+    throw new AiHttpError("AI не вернул завершённый ответ. Попробуй ещё раз.", {
+      route, requestedModel: wireModel, requestId: res.headers.get("x-request-id") ?? undefined,
+      errorCode: !content ? "empty_content" : `finish_${choice?.finish_reason}`,
+    });
+  }
   const tokensIn = data.usage?.prompt_tokens ?? 0;
   const tokensOut = data.usage?.completion_tokens ?? 0;
+  const usageKnown = Number.isFinite(data.usage?.prompt_tokens) && Number.isFinite(data.usage?.completion_tokens);
   // Standard text token rates; historical fallback remains for unlisted models.
   const rates: Record<string, [number, number, number]> = {
     "gpt-6.1-sol": [2, 0.1, 10], "gpt-6.1-terra": [1, 0.05, 5], "gpt-5.4-mini": [0.75, 0.075, 4.5],
@@ -275,18 +362,23 @@ async function callOpenAi(
   const cached = Math.min(tokensIn, Math.max(0, data.usage?.prompt_tokens_details?.cached_tokens ?? 0));
   const cacheWrite = Math.min(tokensIn - cached, Math.max(0, data.usage?.prompt_tokens_details?.cache_write_tokens ?? 0));
   const cacheWritePremium = model.startsWith("gpt-6") ? cacheWrite * inputRate * 0.25 : 0;
-  const costUsd = ((tokensIn - cached) * inputRate + cached * cachedRate + cacheWritePremium + tokensOut * outputRate) / 1_000_000;
+  const costUsd = route === "direct" && usageKnown
+    ? ((tokensIn - cached) * inputRate + cached * cachedRate + cacheWritePremium + tokensOut * outputRate) / 1_000_000
+    : 0;
 
   return {
     provider: "openai",
     model,
+    route,
+    returnedModel: data.model,
+    costStatus: route === "proxyapi" || !usageKnown ? "unknown" : "estimated",
     content,
-    usageKnown: Number.isFinite(data.usage?.prompt_tokens) && Number.isFinite(data.usage?.completion_tokens),
+    usageKnown,
     rawUsage: data.usage,
     requestId: res.headers.get("x-request-id") ?? undefined,
     tokensIn,
     tokensOut,
-    cost: { amount: costUsd, currency: "USD" },
+    cost: route === "direct" && usageKnown ? { amount: costUsd, currency: "USD" } : undefined,
     costUsd,
   };
 }
@@ -453,7 +545,8 @@ export async function runAi(request: AiRequest): Promise<AiResponse> {
   const context = aiCallContext.getStore();
   await context?.assertOwner();
   const callId = await context?.started(request) ?? randomUUID();
-  journalStart(callId, request, provider);
+  const route = provider === "openai" ? resolveOpenAiRoute() : undefined;
+  journalStart(callId, request, provider, route);
   const startedAt = Date.now();
   let finished = false;
   try {
@@ -470,8 +563,12 @@ export async function runAi(request: AiRequest): Promise<AiResponse> {
     return response;
   } catch (error) {
     if (!finished) {
-      journalFinish(callId, Date.now() - startedAt);
-      if (context) await context.finished(callId, Date.now() - startedAt);
+      const failure = (error as { aiFailure?: AiFailureMetadata })?.aiFailure ?? {
+        route, requestedModel: request.model,
+        errorCode: error instanceof AiTimeoutError ? "timeout" : "request_failed",
+      };
+      journalFinish(callId, Date.now() - startedAt, undefined, failure);
+      if (context) await context.finished(callId, Date.now() - startedAt, undefined, failure);
     }
     recordCalibrationAiCall({ stage: request.stage, provider, model: request.model ?? "default", status: "error" });
     throw error;

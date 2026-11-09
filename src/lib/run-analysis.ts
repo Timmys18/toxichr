@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { acquireLease } from "./analysis-lease";
 import { aiCallContext } from "./ai/call-context";
 import { validatePlan, resumeHash, type CoordinatedPlan } from "./ai/coordinated-plan";
-import { aiMockEnabled, resolveProvider } from "./ai/gateway";
+import { aiMockEnabled, resolveOpenAiRoute, resolveProvider } from "./ai/gateway";
 import { classifyDocumentPurpose, storedDocumentPurpose, type DocumentPurposeRecord } from "./document-purpose";
 /**
  * Общий запуск анализа для sync-роута и SSE-стрима:
@@ -203,13 +203,14 @@ async function createAndRunAnalysisLocked(
     const result = await aiCallContext.run({
       assertOwner,
       started: async request => {
-        const call = await prisma.aiCall.create({ data: { analysisId: analysis.id, stage: request.stage, model: request.model ?? "default", provider: resolveProvider() } });
+        const provider = resolveProvider();
+        const call = await prisma.aiCall.create({ data: { analysisId: analysis.id, stage: request.stage, model: request.model ?? "default", provider, route: provider === "openai" ? resolveOpenAiRoute() : null } });
         await prisma.analysis.update({ where: { id: analysis.id }, data: { accountingIncomplete: true } });
         return call.id;
       },
-      finished: async (id, elapsedMs, response) => {
+      finished: async (id, elapsedMs, response, failure) => {
         const known = response && response.usageKnown !== false;
-        await prisma.aiCall.update({ where: { id }, data: { elapsedMs, status: response ? "COMPLETED" : "ERROR", tokensIn: known ? response.tokensIn : null, tokensOut: known ? response.tokensOut : null, costAmount: known ? (response.cost?.amount ?? response.costUsd) : null, currency: response?.cost?.currency ?? (response ? "USD" : undefined), usage: response?.rawUsage ? JSON.parse(JSON.stringify(response.rawUsage)) : undefined, requestId: response?.requestId } });
+        await prisma.aiCall.update({ where: { id }, data: { elapsedMs, status: response ? "COMPLETED" : "ERROR", tokensIn: known ? response.tokensIn : null, tokensOut: known ? response.tokensOut : null, costAmount: known ? (response.cost?.amount ?? null) : null, currency: response?.cost?.currency ?? null, costStatus: response?.costStatus ?? (response?.cost ? "estimated" : "unknown"), usage: response?.rawUsage ? JSON.parse(JSON.stringify(response.rawUsage)) : undefined, requestId: response?.requestId ?? failure?.requestId, route: response?.route ?? failure?.route, returnedModel: response?.returnedModel, httpStatus: failure?.httpStatus, errorCode: failure?.errorCode } });
         const calls = await prisma.aiCall.findMany({ where: { analysisId: analysis.id } });
         const currency = calls.find(c => c.currency)?.currency;
         if (currency && calls.every(c => !c.currency || c.currency === currency)) await prisma.analysis.update({ where: { id: analysis.id }, data: { accountingIncomplete: calls.some(c => c.status !== "COMPLETED" || c.costAmount === null), costAmount: calls.reduce((n,c) => n+(c.costAmount ?? 0),0), costCurrency: currency, tokensIn: calls.reduce((n,c) => n+(c.tokensIn ?? 0),0), tokensOut: calls.reduce((n,c) => n+(c.tokensOut ?? 0),0) } });
@@ -294,9 +295,10 @@ async function createAndRunAnalysisLocked(
 
     await trackServer("analysis_completed", {
       analysisId: analysis.id,
-      costAmount: result.cost?.amount ?? result.costUsd,
-      costCurrency: result.cost?.currency ?? "USD",
-      costUsd: result.costUsd,
+      costAmount: result.cost?.amount ?? null,
+      costCurrency: result.cost?.currency ?? null,
+      costStatus: result.cost ? "estimated" : "unknown",
+      costUsd: result.cost ? result.costUsd : null,
     });
     return { analysisId: analysis.id };
   } catch (error) {

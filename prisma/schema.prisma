@@ -398,6 +398,11 @@ model AnalysisLease {
 model AiCall {
  usage Json?
  requestId String?
+ route String?
+ returnedModel String?
+ httpStatus Int?
+ errorCode String?
+ costStatus String?
  id String @id @default(cuid())
  analysisId String
  stage String

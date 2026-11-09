@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { aiLiveEnabled, runAi } from "@/lib/ai/gateway";
+import { AiConfigError, aiLiveEnabled, runAi } from "@/lib/ai/gateway";
 import { PERSONA_BIBLES } from "@/lib/ai/prompts/persona-bibles";
 import type { ProfessionalAssessment } from "@/lib/ai/professional-assessment";
 import { sanitizeUserFacingLanguage, validateUserFacingLanguage } from "@/lib/ai/writer-validator";
@@ -46,7 +46,7 @@ export type VacancyReview = { schemaVersion: typeof VACANCY_ASSESSMENT_VERSION; 
 export class VacancyAiError extends Error {
   constructor(
     readonly stage: Parameters<typeof runAi>[0]["stage"],
-    readonly reason: "provider_error" | "invalid_json" | "validation_failed",
+    readonly reason: "provider_error" | "config_error" | "invalid_json" | "validation_failed",
     message: string,
     options?: ErrorOptions,
   ) {
@@ -346,7 +346,8 @@ async function structuredAi<T>(request: Parameters<typeof runAi>[0], parse: (raw
     } catch (error) {
       lastError = error instanceof VacancyAiError
         ? error
-        : new VacancyAiError(request.stage, "provider_error", error instanceof Error ? error.message : String(error), { cause: error });
+        : new VacancyAiError(request.stage, error instanceof AiConfigError ? "config_error" : "provider_error", error instanceof Error ? error.message : String(error), { cause: error });
+      if (error instanceof AiConfigError) throw lastError;
       console.error(`[vacancy-ai] stage=${request.stage} attempt=${attempt + 1} reason=${lastError.reason}: ${lastError.message}`);
       // Один повтор нужен и для временной сетевой ошибки, и для сбоя провайдера.
       // После него запрос завершается ошибкой: платный результат не деградирует.

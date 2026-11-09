@@ -211,6 +211,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
     if (error instanceof VacancyAiError) {
+      if (error.reason === "config_error") {
+        return NextResponse.json({ error: error.message, retryable: false }, { status: 503 });
+      }
       return NextResponse.json(
         { error: "AI не завершил профессиональный разбор. Лимит не списан — попробуй ещё раз.", retryable: true },
         { status: 502 },

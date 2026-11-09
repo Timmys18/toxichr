@@ -1,4 +1,4 @@
-import { aiMockEnabled, resolveProvider, runAi } from "./ai/gateway";
+import { aiMockEnabled, resolveOpenAiRoute, resolveProvider, runAi } from "./ai/gateway";
 import { resumeHash } from "./ai/coordinated-plan";
 
 export type DocumentPurposeDecision = "suitable" | "other" | "uncertain";
@@ -10,12 +10,14 @@ export type DocumentPurposeRecord = {
   provider: string;
   model: string;
   checkedAt: string;
-  costAmount: number;
-  currency: string;
+  costAmount: number | null;
+  currency: string | null;
 };
 
 export function documentPurposeProvider() {
-  return aiMockEnabled() ? "mock" : resolveProvider();
+  if (aiMockEnabled()) return "mock";
+  const provider = resolveProvider();
+  return provider === "openai" && resolveOpenAiRoute() === "proxyapi" ? "openai:proxyapi" : provider;
 }
 
 export function storedDocumentPurpose(content: unknown, text: string): DocumentPurposeRecord | null {
@@ -60,7 +62,7 @@ export async function classifyDocumentPurpose(text: string): Promise<DocumentPur
   }
   return {
     schemaVersion: 1, textHash: resumeHash(trimmed), decision,
-    provider: response.provider, model: response.model, checkedAt: new Date().toISOString(),
-    costAmount: response.cost?.amount ?? response.costUsd, currency: response.cost?.currency ?? "USD",
+    provider: documentPurposeProvider(), model: response.model, checkedAt: new Date().toISOString(),
+    costAmount: response.cost?.amount ?? null, currency: response.cost?.currency ?? null,
   };
 }

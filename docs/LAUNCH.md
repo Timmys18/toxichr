@@ -13,7 +13,9 @@ Production readiness before public beta traffic.
 | `AUTH_SECRET` | Long random (`openssl rand -base64 32`) |
 | `OPS_EMAILS` | Emails allowed to open `/ops/funnel` |
 | `AI_PROVIDER` | `openai` для выпуска; `mock` только для локальных бесплатных проверок |
-| `OPENAI_API_KEY` | Серверный ключ OpenAI API; хранить только в защищённых настройках |
+| `OPENAI_ROUTE` | `direct` или `proxyapi`; для REG.Cloud выбран `proxyapi` |
+| `PROXYAPI_API_KEY` | Отдельный ключ ProxyAPI с пополненным балансом при `OPENAI_ROUTE=proxyapi`; только в защищённых настройках |
+| `OPENAI_API_KEY` | Нужен только при `OPENAI_ROUTE=direct`; посреднику не передаётся |
 | `OPENAI_ANALYST_MODEL`, `OPENAI_WRITER_MODEL`, `OPENAI_EDITOR_MODEL` | Модели анализа и авторского ответа из `.env.example`; редактор должен сохранять качество автора |
 | `BETA_PAYWALL_ENABLED` | Keep `false` until payment smoke-test is complete |
 | `YOOKASSA_SHOP_ID` | Production YooKassa shop id |
@@ -26,6 +28,8 @@ Production readiness before public beta traffic.
 Copy from `.env.example`. Never commit `.env`.
 
 Password recovery returns `503` until all three mail settings are present. Before beta traffic, request a reset for a controlled account, confirm the email arrives, open the HTTPS link, set a new password, and confirm the link cannot be reused. Approve the seller identity, purchase terms, refund procedure, and support inbox before accepting payments; the prepared pages alone do not establish those facts.
+
+На REG.Cloud прямой OpenAI возвращал `unsupported_country_region_territory`; для нового AI-конвейера используйте `AI_PROVIDER=openai`, `OPENAI_ROUTE=proxyapi`, `PROXYAPI_API_KEY` и текущие имена моделей. Ключ ProxyAPI храните только в закрытом серверном env-файле, не добавляйте в Compose-команду, Git или клиент. Подробное логирование тел запросов/ответов в аккаунте ProxyAPI должно оставаться выключенным для реальных резюме. Журнал `.data/ai-call-ledger.jsonl` содержит только метаданные; для ProxyAPI стоимость помечается неизвестной, пока она не сверена с биллингом посредника. Не интерпретируйте нулевой `costUsd` в старом внутреннем интерфейсе как бесплатный вызов.
 
 ## Commercial beta
 

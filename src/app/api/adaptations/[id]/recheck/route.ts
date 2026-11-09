@@ -83,6 +83,9 @@ export async function POST(_request: Request, { params }: Params) {
       return NextResponse.json({ error: error.message, paymentRequired: error.reason === "package_required", limitReached: error.reason === "limit_reached" }, { status: error.status });
     }
     if (error instanceof VacancyAiError) {
+      if (error.reason === "config_error") {
+        return NextResponse.json({ error: error.message, retryable: false }, { status: 503 });
+      }
       return NextResponse.json({ error: "AI не завершил повторную проверку. Лимит не списан — попробуй ещё раз.", retryable: true }, { status: 502 });
     }
     console.error(error);

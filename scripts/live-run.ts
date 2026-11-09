@@ -76,7 +76,8 @@ async function main() {
   console.log(`\n--- ШЕР-ЦИТАТЫ ---`);
   r.shareQuotes.forEach((q) => console.log(`  (${q.kind}) ${q.text}`));
 
-  console.log(`\n=== провайдер ${result.provider}/${result.model} · $${result.costUsd.toFixed(4)} · ${dt}с ===\n`);
+  const cost = result.cost ? `${result.cost.amount.toFixed(4)} ${result.cost.currency} (оценка)` : "стоимость неизвестна";
+  console.log(`\n=== провайдер ${result.provider}/${result.model} · ${cost} · ${dt}с ===\n`);
 }
 
 main().catch((e) => {
