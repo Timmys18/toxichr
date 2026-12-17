@@ -2,6 +2,8 @@ import { test, expect } from "@playwright/test";
 import { validatePlan } from "../../src/lib/ai/coordinated-plan";
 import { AnalysisReportSchema } from "../../src/lib/ai/schemas";
 import { runAnalysisPipeline } from "../../src/lib/ai/pipeline";
+import { createAndRunAnalysis } from "../../src/lib/run-analysis";
+import { prisma } from "../../src/lib/prisma";
 import { assessmentClaims, applyAssessmentReview } from "../../src/lib/ai/assessment-review";
 
 import { cases, planFor } from "./recovery-fixtures";
@@ -36,8 +38,6 @@ test("старые отчёты читаемы без новых полей", as
 test("одновременные открытия возвращают один сохранённый разбор, новая версия — новый", async () => {
  test.setTimeout(30000);
  process.env.AI_PROVIDER="mock";
- const {prisma}=await import("../../src/lib/prisma");
- const {createAndRunAnalysis}=await import("../../src/lib/run-analysis");
  const r=await prisma.resume.create({data:{sanitizedText:cases[0],versions:{create:{versionNumber:1}}}});
  try {
   const pair=await Promise.all([createAndRunAnalysis(r.id,"tamara"),createAndRunAnalysis(r.id,"tamara")]);
@@ -85,6 +85,64 @@ test("неподтверждённое основание: одна попытк
  await withTransport([raw.facts,{supported:false,reason:"ошибка"},raw.facts,{supported:false,reason:"ошибка осталась"}],async requests=>{
   await expect(buildPlan(cases[0],undefined,async()=>{saved=true;})).rejects.toThrow("повторную проверку");expect(requests).toHaveLength(4);expect(saved).toBe(false);
  });
+});
+
+const checkedPlan = validatePlan(planFor(cases[0]), cases[0]);
+const checkedClaims = { decisions: [{id:"S01",supported:true,reason:""}] };
+const authorReply = {
+  verdict:{ title:"Продление договоров", comment:"Вы продлевали договоры и согласовывали условия с юристами. Хороший опыт работы.", findingIds:["S01"] },
+  contentBlocks:[
+    {type:"strength",findingIds:["S01"],content:"Условия договоров согласовывались с юристами, и это задаёт границы работы."},
+    {type:"summary",findingIds:[],content:"Сохраните оба действия вместе, чтобы было видно распределение работы."},
+  ],
+  priorities:[{findingIds:["S01"],action:"Оставьте согласование условий рядом с продлением договоров."}],
+  shareLines:["Два глагола могут описать работу точнее названия должности."],
+};
+const reviewedInput = {resumeText:cases[0],personaId:"tamara" as const,coordinatedPlan:checkedPlan};
+const rewrite = {...authorReply,verdict:{...authorReply.verdict,comment:"Юристов я бы из этой строки не увольняла. С ними видно, где вы согласовывали условия, а где уже продлевали договоры."}};
+const rejected = {commonSupported:true,primary:"generic",alternative:"off_voice",preferred:"primary",reason:"Пересказ без вывода"};
+const ready = {commonSupported:true,primary:"ready",alternative:"absent",preferred:"primary",reason:""};
+const two = {...authorReply,alternative:{title:"Опыт работы",comment:"У вас интересный опыт. Опишите его подробнее и подчеркните результат."}};
+
+for (const personaId of ["tamara","lera","gleb","vadik"] as const) {
+  test(`автор и редактор работают в одном характере · ${personaId}`,async()=>{
+    await withTransport([checkedClaims,two,{...ready,alternative:"unsupported",preferred:"alternative"}],async requests=>{
+      const result=await runAnalysisPipeline({...reviewedInput,personaId});
+      const direction = {tamara:"ТАМАРЫ",lera:"ЛЕРЫ",gleb:"ГЛЕБА",vadik:"ВАДИКА"}[personaId];
+      for(const request of requests.slice(1)) {
+        const messages=request.messages as {role:string;content:string}[];
+        expect(messages.find(m=>m.role==="system")?.content).toContain(`МИРОВОЗЗРЕНИЕ ${direction}`);
+      }
+      expect(result.report.verdict.comment).toBe(authorReply.verdict.comment);
+    });
+  });
+}
+
+test("два слабых начала требуют новой мысли и повторной проверки",async()=>{
+  await withTransport([checkedClaims,two,rejected,rewrite,ready],async requests=>{
+    const result = await runAnalysisPipeline(reviewedInput);
+    expect(result.report.verdict.comment).toBe(rewrite.verdict.comment);
+    expect(requests).toHaveLength(5);
+    expect(JSON.stringify(requests[3])).toContain(rejected.reason);
+    expect(JSON.stringify(requests[4])).toContain(rewrite.verdict.comment);
+  });
+});
+
+test("эффектная реплика с выдуманной цифрой не участвует в выборе",async()=>{
+  const fake={title:"Клиенты",comment:"Вы продлили договоры с 999 клиентами. Оставьте это достижение."};
+  await withTransport([checkedClaims,{...rewrite,alternative:fake},ready],async requests=>{
+    const result=await runAnalysisPipeline(reviewedInput);
+    expect(JSON.stringify(requests[2])).not.toContain(fake.comment);
+    expect(result.report.verdict.comment).toBe(rewrite.verdict.comment);
+    expect(requests).toHaveLength(3);
+  });
+});
+
+test("ошибки в общей части блокируют даже сильное начало, повторная неудача не выдаётся",async()=>{
+  await withTransport([checkedClaims,two,{...rejected,primary:"ready",commonSupported:false,reason:"Выдуманный эффект"},rewrite,{...ready,primary:"hostile"}],async requests=>{
+    await expect(runAnalysisPipeline(reviewedInput)).rejects.toThrow("не завершил проверку");
+    expect(requests).toHaveLength(5);
+  });
 });
 test("невалидный авторский ответ не заменяется успешной заготовкой",async()=>{
  const raw=planFor(cases[0]);

@@ -27,6 +27,8 @@ test("full OpenAI route with stub transport saves facts, plan, checked author re
   priorities:[{findingIds:["S01"],action:"Сохраните описание продления договоров рядом с согласованием условий."}],
   shareLines:["Название должности читается быстрее, когда рядом есть конкретное действие."]
  };
+ const tamara = {title:"Кто продлевает договор",comment:"Юристы здесь согласуют условия вместе с вами. А продлеваете договоры вы. Я бы оставила оба глагола рядом, чтобы за первым же юристом не потерялся ответственный за продление."};
+ const lera = {title:"Два глагола вместо должности",comment:"Закрой название должности. По продлению договоров и согласованию условий всё равно понятно, за какой частью клиентской работы идти к тебе. Вот это оставь."};
  const steps:string[]=[];
  const r = await prisma.resume.create({data:{sanitizedText:text,versions:{create:{versionNumber:1}}},include:{versions:true}});
  const versionId=r.versions[0].id;
@@ -45,27 +47,53 @@ test("full OpenAI route with stub transport saves facts, plan, checked author re
    case "facts_review_v1":response={supported:true,reason:""};break;
    case "coordinated_plan_v1":expect(content?.sharedFacts).toBeTruthy();expect(JSON.parse(input).resumeText).toBe(text);response=plan;break;
    case "assessment_grounding_review_v1":expect(content?.coordinatedPlan).toBeTruthy();expect(JSON.parse(input).claims.some((c:{id:string})=>c.id==="professionalAssessment.overallImpression")).toBe(true);response={decisions:assessmentClaims(plan.views.tamara.assessment).map(c=>({id:c.id,supported:true,reason:""}))};break;
-   case "coordinated_view_repair_v1":expect(JSON.parse(input).shownReplies[0].comment).toBe(authored.verdict.comment);response={selectedId:"S01",angle:"Самостоятельный второй взгляд",imageDirection:"Иной образ",overlapReason:"Краткий фрагмент"};break;
-   case "persona_review_v2":expect(payload.model).toBe("gpt-6.1-sol");if(steps.includes("coordinated_view_repair_v1"))expect(JSON.parse(input).shownReplies[0].comment).toBe(authored.verdict.comment);expect(JSON.parse(input).fullResume).toBe(text);expect(JSON.parse(input).selectedAnchor.item.id).toBe("S01");response=authored;break;
-   case "final_grounding_review_v1":expect(JSON.parse(input).draft.verdict.comment).toBe(authored.verdict.comment);response={supported:true,reason:""};break;
+   case "coordinated_view_repair_v1":expect(JSON.parse(input).shownReplies[0].comment).toBe(tamara.comment);response={selectedId:"S01",angle:"Самостоятельный второй взгляд",imageDirection:"Иной образ",overlapReason:"Краткий фрагмент"};break;
+   case "persona_review_v2": {
+    expect(payload.model).toBe("gpt-6.1-sol");
+    const data=JSON.parse(input);
+    expect(data.fullResume).toBe(text);
+    expect(data.selectedAnchor.item.id).toBe("S01");
+    expect(data.voiceCalibration.editorialLessons).toBeUndefined();
+    expect(data.voiceCalibration.fictionalStyleExamplesNeverCandidateEvidence).toBeUndefined();
+    expect(data.voiceCalibration.fictionalCraftExamplesNotCurrentFindings).toBeUndefined();
+    expect(payload.response_format.json_schema.schema.required).toContain("alternative");
+    if(data.shownReplies.length) expect(data.shownReplies[0].comment).toBe(tamara.comment);
+    response=data.shownReplies.length
+      ? {...authored,verdict:{...tamara,findingIds:["S01"]},alternative:lera}
+      : {...authored,alternative:tamara};
+    break;
+   }
+   case "editorial_review_v1": {
+    const data=JSON.parse(input);
+    expect(data.draft.alternative).toBeUndefined();
+    if(data.personaId==="tamara") {
+      expect(data.alternative.comment).toBe(tamara.comment);
+      response={commonSupported:true,primary:"generic",alternative:"ready",preferred:"alternative",reason:""};
+    } else {
+      expect(data.draft.verdict.comment).toBe(lera.comment);
+      expect(data.alternative).toBeUndefined();
+      response={commonSupported:true,primary:"ready",alternative:"absent",preferred:"primary",reason:""};
+    }
+    break;
+   }
    default:throw new Error(`Unexpected call blocked: ${step}`);
   }
   return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(response)},finish_reason:"stop"}],usage:{prompt_tokens:10,completion_tokens:10}}),{status:200,headers:{"x-request-id":`synthetic-${steps.length}`}});
  };
  try {
   const first=await createAndRunAnalysis(r.id,"tamara");
-  expect(steps).toEqual(["document_purpose_v1","resume_facts_v1","facts_review_v1","coordinated_plan_v1","assessment_grounding_review_v1","persona_review_v2","final_grounding_review_v1"]);
+  expect(steps).toEqual(["document_purpose_v1","resume_facts_v1","facts_review_v1","coordinated_plan_v1","assessment_grounding_review_v1","persona_review_v2","editorial_review_v1"]);
   const a=await prisma.analysis.findUniqueOrThrow({where:{id:first.analysisId}});
   expect(a.status).toBe("COMPLETED");expect(a.accountingIncomplete).toBe(false);
   const report=AnalysisReportSchema.parse(a.reportPayload);
-  expect(report.verdict.comment).toBe(authored.verdict.comment);expect(report.sourceTextHash).toBe(resumeHash(text));expect(report.generationMeta?.voice?.status).toBe("generated");expect(report.generationMeta?.promptVersion).toContain("coordinated@2");
+  expect(report.verdict.comment).toBe(tamara.comment);expect(JSON.stringify(report)).not.toContain(authored.verdict.comment);expect(report.verdict.title).toBe(tamara.title);expect(report.sourceTextHash).toBe(resumeHash(text));expect(report.generationMeta?.voice?.status).toBe("generated");expect(report.generationMeta?.promptVersion).toContain("coordinated@2");
   const calls=await prisma.aiCall.findMany({where:{analysisId:a.id}});expect(calls).toHaveLength(6);expect(calls.every(c=>c.status==="COMPLETED"&&c.elapsedMs!==null&&c.costAmount!==null)).toBe(true);expect(a.costAmount).toBeCloseTo(calls.reduce((n,c)=>n+c.costAmount!,0),10);
   const receipts=readFileSync(process.env.AI_CALL_JOURNAL_FILE??".data/ai-call-ledger.jsonl","utf8").trim().split("\n").map(line=>JSON.parse(line));
   for(const call of calls)expect(receipts.some(e=>e.id===call.id&&e.status==="COMPLETED")).toBe(true);
   const second=await createAndRunAnalysis(r.id,"tamara");expect(second.analysisId).toBe(first.analysisId);expect(steps).toHaveLength(7);expect(await prisma.analysis.count({where:{resumeVersionId:versionId}})).toBe(1);expect(await prisma.aiCall.count({where:{analysisId:a.id}})).toBe(6);expect(await prisma.analysisLease.count({where:{id:`resume:${versionId}`}})).toBe(0);
   const other=await createAndRunAnalysis(r.id,"lera");
   expect(other.analysisId).not.toBe(first.analysisId);
-  expect(steps.slice(7)).toEqual(["assessment_grounding_review_v1","coordinated_view_repair_v1","persona_review_v2","final_grounding_review_v1"]);
+  expect(steps.slice(7)).toEqual(["assessment_grounding_review_v1","coordinated_view_repair_v1","persona_review_v2","editorial_review_v1"]);
   expect(await prisma.analysis.count({where:{resumeVersionId:versionId}})).toBe(2);
  } finally {
   globalThis.fetch=oldFetch;keys.forEach((k,i)=>{if(old[i]===undefined)delete process.env[k];else process.env[k]=old[i];});

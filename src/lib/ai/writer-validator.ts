@@ -26,7 +26,7 @@ export const PersonaDraftSchema = z.object({
 export type PersonaDraft = z.infer<typeof PersonaDraftSchema>;
 
 const text = { type: "string" } as const;
-export const PERSONA_DRAFT_JSON_SCHEMA: Record<string, unknown> = {
+export const PERSONA_DRAFT_JSON_SCHEMA = {
   type: "object",
   additionalProperties: false,
   required: ["verdict", "contentBlocks", "priorities", "shareLines"],
@@ -55,6 +55,36 @@ export const PERSONA_DRAFT_JSON_SCHEMA: Record<string, unknown> = {
     shareLines: { type: "array", minItems: 1, maxItems: 3, items: text },
   },
 };
+
+export const EDITORIAL_DRAFT_JSON_SCHEMA = {
+  ...PERSONA_DRAFT_JSON_SCHEMA,
+  required: [...PERSONA_DRAFT_JSON_SCHEMA.required, "alternative"],
+  properties: {
+    ...PERSONA_DRAFT_JSON_SCHEMA.properties,
+    alternative: {
+      type: "object", additionalProperties: false, required: ["title", "comment"],
+      properties: { title: text, comment: text },
+    },
+  },
+};
+
+// Both readings share the same evidence and body. Never merge untrusted fields
+// from the alternative into a validated report.
+export function editorialCandidates(raw: unknown, validate: (value: unknown) => ReturnType<typeof validatePersonaDraft>) {
+  const primary = validate(raw);
+  if (!raw || typeof raw !== "object" || !("alternative" in raw) || !("verdict" in raw)) return { primary };
+  const alt = raw.alternative;
+  if (!alt || typeof alt !== "object" || !("title" in alt) || !("comment" in alt) || !raw.verdict || typeof raw.verdict !== "object") return { primary };
+  const second = validate({ ...raw, verdict: { ...raw.verdict, title: alt.title, comment: alt.comment } });
+  if (!second.ok || !second.draft) return { primary };
+  if (!primary.ok || !primary.draft) return { primary: second };
+  if (normalizeLead(primary.draft.verdict.comment) === normalizeLead(second.draft.verdict.comment)) return { primary };
+  return { primary, alternative: second.draft.verdict };
+}
+
+export function normalizeLead(value: string) {
+  return value.toLowerCase().replace(/ё/g, "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
 
 const BANNED_USER_FACING = /(доказател\w*|приговор\w*|прожарк\w*)/iu;
 const ABILITY_CLAIMS = /(?:кандидат|человек|вы|ты|он|она)[^.!?\n]{0,60}(?:умеет|может|способен|способна|неспособен|неспособна|не\s+знает|знает)(?![а-яё])/iu;
