@@ -120,7 +120,7 @@ export const AnalysisReportSchema = z.object({
   topProblems: z.array(ProblemSchema).max(14),
   strengths: z.array(StrengthSchema).max(6),
   theatreFindings: z.array(TheatreFindingSchema).min(3),
-  shareQuotes: z.array(ShareQuoteSchema).min(1).max(5),
+  shareQuotes: z.array(ShareQuoteSchema).max(5),
   improvementPlan: z.array(ImprovementStepSchema).max(9).default([]),
   contentBlocks: z.array(ContentBlockSchema).max(10).default([]),
   generationMeta: GenerationMetaSchema.optional(),

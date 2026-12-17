@@ -100,13 +100,13 @@ const authorReply = {
 };
 const reviewedInput = {resumeText:cases[0],personaId:"tamara" as const,coordinatedPlan:checkedPlan};
 const rewrite = {...authorReply,verdict:{...authorReply.verdict,comment:"Юристов я бы из этой строки не увольняла. С ними видно, где вы согласовывали условия, а где уже продлевали договоры."}};
-const rejected = {commonSupported:true,primary:"generic",alternative:"off_voice",preferred:"primary",reason:"Пересказ без вывода"};
-const ready = {commonSupported:true,primary:"ready",alternative:"absent",preferred:"primary",reason:""};
+const rejected = {relation:"distinct",primaryReason:"Общий пересказ",alternativeReason:"Нет позиции Тамары",commonSupported:true,primary:"generic",alternative:"off_voice",preferred:"primary",reason:"Пересказ без вывода"};
+const ready = {relation:"single",primaryReason:"",alternativeReason:"",commonSupported:true,primary:"ready",alternative:"absent",preferred:"primary",reason:""};
 const two = {...authorReply,alternative:{title:"Опыт работы",comment:"У вас интересный опыт. Опишите его подробнее и подчеркните результат."}};
 
 for (const personaId of ["tamara","lera","gleb","vadik"] as const) {
   test(`автор и редактор работают в одном характере · ${personaId}`,async()=>{
-    await withTransport([checkedClaims,two,{...ready,alternative:"unsupported",preferred:"alternative"}],async requests=>{
+    await withTransport([checkedClaims,two,{...ready,relation:"distinct",alternative:"unsupported",preferred:"alternative"}],async requests=>{
       const result=await runAnalysisPipeline({...reviewedInput,personaId});
       const direction = {tamara:"ТАМАРЫ",lera:"ЛЕРЫ",gleb:"ГЛЕБА",vadik:"ВАДИКА"}[personaId];
       for(const request of requests.slice(1)) {
@@ -123,7 +123,12 @@ test("два слабых начала требуют новой мысли и �
     const result = await runAnalysisPipeline(reviewedInput);
     expect(result.report.verdict.comment).toBe(rewrite.verdict.comment);
     expect(requests).toHaveLength(5);
-    expect(JSON.stringify(requests[3])).toContain(rejected.reason);
+    const messages=requests[3].messages as {role:string;content:string}[];
+    const repair=JSON.parse(messages.find(m=>m.role==="user")!.content);
+    expect(repair.feedback).toEqual(rejected);
+    expect(repair.candidates.primary.comment).toBe(two.verdict.comment);
+    expect(repair.candidates.alternative.comment).toBe(two.alternative.comment);
+    expect(repair.coordinatedDirection.selectedId).toBe("S01");
     expect(JSON.stringify(requests[4])).toContain(rewrite.verdict.comment);
   });
 });
@@ -181,4 +186,24 @@ test("ошибка сохранения проверенных фактов не
   await expect(runAnalysisPipeline({resumeText:cases[0],personaId:"tamara",onFacts:async()=>{throw new Error("storage unavailable");}})).rejects.toThrow("storage unavailable");
   expect(requests).toHaveLength(2);
  });
+});
+
+for (const preferred of ["primary", "alternative"] as const) test("закрепляем выбранное начало при исправлении общей части: "+preferred, async()=>{
+  const selected={...ready,relation:"equivalent",primary:"ready",alternative:"ready",commonSupported:false,preferred,reason:"Исправить рекомендацию"};
+  await withTransport([checkedClaims,two,selected,{...rewrite,shareLines:[]},ready],async requests=>{
+    const result=await runAnalysisPipeline(reviewedInput);
+    const expected=preferred==="primary"?two.verdict:{...two.verdict,...two.alternative};
+    expect(result.report.verdict.comment).toBe(expected.comment);
+    expect(result.report.verdict.title).toBe(expected.title);
+    expect(result.report.shareQuotes).toEqual([]);
+    const messages=requests[4].messages as {role:string;content:string}[];
+    expect(JSON.parse(messages.find(m=>m.role==="user")!.content).draft.verdict).toEqual(expected);
+  });
+});
+test("сильный перефраз не требует переработки",async()=>{
+  await withTransport([checkedClaims,two,{...ready,relation:"equivalent",alternative:"ready"}],async requests=>{
+    const result=await runAnalysisPipeline(reviewedInput);
+    expect(result.report.shareQuotes).toHaveLength(1);
+    expect(requests).toHaveLength(3);
+  });
 });

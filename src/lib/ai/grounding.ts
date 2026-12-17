@@ -100,9 +100,6 @@ export function groundReport(
     ...report,
     topProblems,
     strengths,
-    shareQuotes:
-      shareQuotes.length > 0
-        ? shareQuotes
-        : report.shareQuotes.slice(0, 1),
+    shareQuotes,
   };
 }

@@ -280,11 +280,11 @@ function Verdict({ report, hrName, hrImage, analysisId, resumeId, personaCode, r
   }, []);
 
   async function doShare() {
-    if (!analysisId || sharing) return;
+    const quoteId = report.shareQuotes[0]?.id;
+    if (!analysisId || sharing || !quoteId) return;
     setSharing(true);
     setShareErr(null);
     try {
-      const quoteId = report.shareQuotes[0]?.id ?? "q-0";
       const response = await fetch("/api/public-shares", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -361,7 +361,7 @@ function Verdict({ report, hrName, hrImage, analysisId, resumeId, personaCode, r
       </div>
 
       <div className="result-actions">
-        <SecondaryAction type="button" onClick={doShare} disabled={sharing || !analysisId}>{sharing ? "Создаём ссылку…" : shareUrl ? "Ссылка готова" : "Поделиться"}</SecondaryAction>
+        {r.shareQuotes.length > 0 && <SecondaryAction type="button" onClick={doShare} disabled={sharing || !analysisId}>{sharing ? "Создаём ссылку…" : shareUrl ? "Ссылка готова" : "Поделиться"}</SecondaryAction>}
         {status === "authenticated" ? <SecondaryAction href="/me">В кабинет</SecondaryAction> : <SecondaryAction href={`/auth?analysisId=${analysisId ?? ""}&next=/me`}>Сохранить</SecondaryAction>}
         <Link href="/">Новый разбор</Link>
         {shareErr ? <p role="alert">{shareErr}</p> : null}

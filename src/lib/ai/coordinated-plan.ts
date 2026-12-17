@@ -13,6 +13,7 @@ export const FactsSchema = z.object({
   inferred: z.object({ profession: Evidence, industry: Evidence, level: Evidence }),
 });
 const View = z.object({ assessment: ProfessionalAssessmentSchema, selectedId: z.string().regex(/^[FS]\d{2,}$/).describe("Точный id существующего findings или strengths этого HR; не создавай отдельный id персонажа"), angle: z.string(), imageDirection: z.string(), overlapReason: z.string() });
+export const PLAN_DIRECTION_VERSION = "editorial-plan@2";
 export const PlanSchema = z.object({ version: z.literal(1), textHash: z.string(), facts: FactsSchema,
   views: z.object({ tamara: View, lera: View, gleb: View, vadik: View }) });
 export type CoordinatedPlan = z.infer<typeof PlanSchema>;

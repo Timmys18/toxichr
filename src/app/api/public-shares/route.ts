@@ -63,7 +63,7 @@ export async function POST(request: Request) {
     PERSONAS.find((p) => p.id === "lera")!;
 
   const quote =
-    report.shareQuotes.find((q) => q.id === quoteId) ?? report.shareQuotes[0];
+    report.shareQuotes.find((q) => q.id === quoteId);
 
   if (!quote) {
     return NextResponse.json({ error: "В разборе нет подходящей цитаты для ссылки." }, { status: 400 });

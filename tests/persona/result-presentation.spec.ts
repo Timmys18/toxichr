@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { prioritizeFindings, resultPresentation, selectReportFindings } from "../../src/lib/ai/result-presentation";
 import { unsupportedAssessmentClaimReasons } from "../../src/lib/ai/assessment-review";
 import { ProfessionalAssessmentSchema } from "../../src/lib/ai/professional-assessment";
+import { groundReport } from "../../src/lib/ai/grounding";
 import { runHeuristicAnalysis } from "../../src/lib/ai/heuristics";
 import { validatePersonaDraft, validateUserFacingLanguage } from "../../src/lib/ai/writer-validator";
 
@@ -88,4 +89,11 @@ test("regular documented use is not a resume defect just because time savings we
   expect(unsupportedAssessmentClaimReasons(finding.sourceQuote, assessment).has(finding.id)).toBe(true);
   finding.interpretation = "Неясно, кто отвечает за внедрение списка вопросов.";
   expect(unsupportedAssessmentClaimReasons(finding.sourceQuote, assessment).has(finding.id)).toBe(false);
+});
+
+
+test("grounding сохраняет пустой список после удаления последней цитаты",()=>{
+  const report=runHeuristicAnalysis(resume,"lera");
+  report.shareQuotes=[{id:"old",kind:"safe",text:"Добавьте больше деталей"}];
+  expect(groundReport(report,resume).shareQuotes).toEqual([]);
 });

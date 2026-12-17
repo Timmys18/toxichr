@@ -60,19 +60,19 @@ test("full OpenAI route with stub transport saves facts, plan, checked author re
     if(data.shownReplies.length) expect(data.shownReplies[0].comment).toBe(tamara.comment);
     response=data.shownReplies.length
       ? {...authored,verdict:{...tamara,findingIds:["S01"]},alternative:lera}
-      : {...authored,alternative:tamara};
+      : {...authored,shareLines:["Связаться по адресу name@example.com"],alternative:tamara};
     break;
    }
-   case "editorial_review_v1": {
+   case "editorial_review_v2": {
     const data=JSON.parse(input);
     expect(data.draft.alternative).toBeUndefined();
     if(data.personaId==="tamara") {
       expect(data.alternative.comment).toBe(tamara.comment);
-      response={commonSupported:true,primary:"generic",alternative:"ready",preferred:"alternative",reason:""};
+      response={relation:"distinct",primaryReason:"",alternativeReason:"",commonSupported:true,primary:"generic",alternative:"ready",preferred:"alternative",reason:""};
     } else {
       expect(data.draft.verdict.comment).toBe(lera.comment);
       expect(data.alternative).toBeUndefined();
-      response={commonSupported:true,primary:"ready",alternative:"absent",preferred:"primary",reason:""};
+      response={relation:"single",primaryReason:"",alternativeReason:"",commonSupported:true,primary:"ready",alternative:"absent",preferred:"primary",reason:""};
     }
     break;
    }
@@ -82,18 +82,27 @@ test("full OpenAI route with stub transport saves facts, plan, checked author re
  };
  try {
   const first=await createAndRunAnalysis(r.id,"tamara");
-  expect(steps).toEqual(["document_purpose_v1","resume_facts_v1","facts_review_v1","coordinated_plan_v1","assessment_grounding_review_v1","persona_review_v2","editorial_review_v1"]);
+  expect(steps).toEqual(["document_purpose_v1","resume_facts_v1","facts_review_v1","coordinated_plan_v1","assessment_grounding_review_v1","persona_review_v2","editorial_review_v2"]);
   const a=await prisma.analysis.findUniqueOrThrow({where:{id:first.analysisId}});
   expect(a.status).toBe("COMPLETED");expect(a.accountingIncomplete).toBe(false);
   const report=AnalysisReportSchema.parse(a.reportPayload);
+  expect(report.shareQuotes).toEqual([]);
   expect(report.verdict.comment).toBe(tamara.comment);expect(JSON.stringify(report)).not.toContain(authored.verdict.comment);expect(report.verdict.title).toBe(tamara.title);expect(report.sourceTextHash).toBe(resumeHash(text));expect(report.generationMeta?.voice?.status).toBe("generated");expect(report.generationMeta?.promptVersion).toContain("coordinated@2");
   const calls=await prisma.aiCall.findMany({where:{analysisId:a.id}});expect(calls).toHaveLength(6);expect(calls.every(c=>c.status==="COMPLETED"&&c.elapsedMs!==null&&c.costAmount!==null)).toBe(true);expect(a.costAmount).toBeCloseTo(calls.reduce((n,c)=>n+c.costAmount!,0),10);
   const receipts=readFileSync(process.env.AI_CALL_JOURNAL_FILE??".data/ai-call-ledger.jsonl","utf8").trim().split("\n").map(line=>JSON.parse(line));
   for(const call of calls)expect(receipts.some(e=>e.id===call.id&&e.status==="COMPLETED")).toBe(true);
+  const version=await prisma.resumeVersion.findUniqueOrThrow({where:{id:versionId}});
+  const stored=JSON.parse(JSON.stringify(version.structuredContent));
+  expect(stored.planDirectionVersion).toBeTruthy();
+  delete stored.planDirectionVersion;
+  await prisma.resumeVersion.update({where:{id:versionId},data:{structuredContent:stored}});
   const second=await createAndRunAnalysis(r.id,"tamara");expect(second.analysisId).toBe(first.analysisId);expect(steps).toHaveLength(7);expect(await prisma.analysis.count({where:{resumeVersionId:versionId}})).toBe(1);expect(await prisma.aiCall.count({where:{analysisId:a.id}})).toBe(6);expect(await prisma.analysisLease.count({where:{id:`resume:${versionId}`}})).toBe(0);
   const other=await createAndRunAnalysis(r.id,"lera");
   expect(other.analysisId).not.toBe(first.analysisId);
-  expect(steps.slice(7)).toEqual(["assessment_grounding_review_v1","coordinated_view_repair_v1","persona_review_v2","editorial_review_v1"]);
+  expect(steps.slice(7)).toEqual(["coordinated_plan_v1","assessment_grounding_review_v1","coordinated_view_repair_v1","persona_review_v2","editorial_review_v2"]);
+  const count=steps.length;
+  expect((await createAndRunAnalysis(r.id,"lera")).analysisId).toBe(other.analysisId);
+  expect(steps).toHaveLength(count);
   expect(await prisma.analysis.count({where:{resumeVersionId:versionId}})).toBe(2);
  } finally {
   globalThis.fetch=oldFetch;keys.forEach((k,i)=>{if(old[i]===undefined)delete process.env[k];else process.env[k]=old[i];});

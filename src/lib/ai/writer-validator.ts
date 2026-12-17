@@ -20,7 +20,7 @@ export const PersonaDraftSchema = z.object({
     findingIds: z.array(z.string().min(1)).min(1).max(6),
     action: z.string().min(12).max(600),
   })).min(1).max(5),
-  shareLines: z.array(z.string().min(8).max(240)).min(1).max(3),
+  shareLines: z.array(z.string().min(8).max(240)).max(3),
 });
 
 export type PersonaDraft = z.infer<typeof PersonaDraftSchema>;
@@ -52,7 +52,7 @@ export const PERSONA_DRAFT_JSON_SCHEMA = {
         properties: { findingIds: { type: "array", minItems: 1, maxItems: 6, items: text }, action: text },
       },
     },
-    shareLines: { type: "array", minItems: 1, maxItems: 3, items: text },
+    shareLines: { type: "array", minItems: 0, maxItems: 3, items: text },
   },
 };
 

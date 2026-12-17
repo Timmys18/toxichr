@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { acquireLease } from "./analysis-lease";
 import { aiCallContext } from "./ai/call-context";
-import { validatePlan, resumeHash, type CoordinatedPlan } from "./ai/coordinated-plan";
+import { PLAN_DIRECTION_VERSION, validatePlan, resumeHash, type CoordinatedPlan } from "./ai/coordinated-plan";
 import { aiMockEnabled, resolveOpenAiRoute, resolveProvider } from "./ai/gateway";
 import { classifyDocumentPurpose, storedDocumentPurpose, type DocumentPurposeRecord } from "./document-purpose";
 /**
@@ -176,9 +176,9 @@ async function createAndRunAnalysisLocked(
   try {
     const resumeText = versionContent?.text?.trim() || resume.sanitizedText;
     const freshVersion = await prisma.resumeVersion.findUniqueOrThrow({ where: { id: version.id } });
-    const stored = freshVersion.structuredContent as { coordinatedPlan?: unknown; sharedFacts?: { textHash: string; facts: CoordinatedPlan["facts"] } } | null;
+    const stored = freshVersion.structuredContent as { planDirectionVersion?: string; coordinatedPlan?: unknown; sharedFacts?: { textHash: string; facts: CoordinatedPlan["facts"] } } | null;
     let coordinatedPlan: CoordinatedPlan | undefined;
-    if (stored?.coordinatedPlan) {
+    if (stored?.planDirectionVersion === PLAN_DIRECTION_VERSION && stored.coordinatedPlan) {
       try { coordinatedPlan = validatePlan(stored.coordinatedPlan, resumeText); } catch { /* changed text needs a fresh foundation */ }
     }
     const previous = await prisma.analysis.findMany({
@@ -250,7 +250,7 @@ async function createAndRunAnalysisLocked(
           const current = await tx.resumeVersion.findUniqueOrThrow({ where: { id: version.id }, include: { resume: true } });
           const content = current.structuredContent as Record<string, unknown> | null;
           if (current.resume.deletedAt || content?.redacted) throw new AnalysisInputError("Резюме удалено", 404);
-          await tx.resumeVersion.update({ where: { id: version.id }, data: { structuredContent: JSON.parse(JSON.stringify({ ...content, coordinatedPlan: plan })) } });
+          await tx.resumeVersion.update({ where: { id: version.id }, data: { structuredContent: JSON.parse(JSON.stringify({ ...content, planDirectionVersion: PLAN_DIRECTION_VERSION, coordinatedPlan: plan })) } });
         });
       },
       onEvent,
