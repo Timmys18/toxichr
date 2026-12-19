@@ -15,7 +15,7 @@ import { aggregateAnalysisCost, type AnalysisCost } from "@/lib/ai/run-analysis-
 import { personaFocus } from "@/lib/ai/persona-focus";
 import { voiceCalibration } from "@/lib/ai/voice/runtime";
 import { reviewAssessment } from "@/lib/ai/assessment-review";
-import { reviewFinalDraft } from "@/lib/ai/final-review";
+import { EDITORIAL_REVIEW_VERSION, reviewFinalDraft } from "@/lib/ai/final-review";
 import { selectEditorialAnchor } from "@/lib/ai/editorial-selection";
 import { selectReportFindings } from "@/lib/ai/result-presentation";
 import { AUTHOR_DIRECTION, CHARACTER_DIRECTION } from "@/lib/ai/voice/direction";
@@ -518,7 +518,7 @@ export async function runAnalysisPipeline(input: PipelineInput): Promise<Pipelin
   }
   const writerLatency = Date.now() - writerStartedAt;
   const meta = {
-    promptVersion: `${PROFESSIONAL_CORE_VERSION}+${WRITER_CORE_VERSION}${plan ? "+coordinated@2+editorial-duel@1" : ""}${independentPerspective ? "+independent-perspective@1.1" : ""}${anchor ? "+editorial-selection@2.0" : ""}`,
+    promptVersion: `${PROFESSIONAL_CORE_VERSION}+${WRITER_CORE_VERSION}${plan ? `+coordinated@2+editorial-duel@${EDITORIAL_REVIEW_VERSION}` : ""}${independentPerspective ? "+independent-perspective@1.1" : ""}${anchor ? "+editorial-selection@2.0" : ""}`,
     personaVersion: PERSONA_BIBLE_VERSION,
     voice: { ...writerCalibration.metadata, status: validation.ok ? "generated" as const : "limited" as const },
     stages: [
